@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>OBS WebSocket 群組控制台（最終版）</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin: 0;
+      padding: 16px;
+      background: #f5f5f5;
+    }
+    h1 {
+      font-size: 20px;
+      margin-bottom: 12px;
+    }
+    .card {
+      background: #ffffff;
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    label {
+      font-size: 13px;
+      margin-right: 4px;
+    }
+    input, select, button {
+      font: inherit;
+      padding: 4px 8px;
+      border-radius: 4px;
+      border: 1px solid #ccc;
+      outline: none;
+      box-sizing: border-box;
+    }
+    input:focus, select:focus, button:focus {
+      border-color: #555;
+    }
+    button {
+      cursor: pointer;
+      border: none;
+      background: #1976d2;
+      color: #fff;
+      padding: 4px 10px;
+      font-size: 13px;
+      border-radius: 4px;
+    }
+    button.secondary {
+      background: #777;
+    }
+    button.danger {
+      background: #c62828;
+    }
+    button:disabled {
+      background: #bbb;
+      cursor: not-allowed;
+    }
+    .status-pill {
+      font-size: 13px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      display: inline-block;
+      min-width: 80px;
+      text-align: center;
+    }
+    .status-disconnected {
+      background: #eee;
+      color: #555;
+    }
+    .status-connecting {
+      background: #fff3cd;
+      color: #856404;
+    }
+    .status-ok {
+      background: #c8e6c9;
+      color: #256029;
+    }
+    .status-error {
+      background: #ffcdd2;
+      color: #b71c1c;
+    }
+    #controls {
+      display: none;
+    }
+    #log {
+      width: 100%;
+      min-height: 220px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 12px;
+      box-sizing: border-box;
+    }
+    .small {
+      font-size: 12px;
+      color: #666;
+    }
+    .section-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      border: 1px solid #ddd;
+      padding: 4px 6px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th {
+      background: #f0f0f0;
+    }
+    .badge {
+      border-radius: 999px;
+      padding: 0 8px;
+      font-size: 11px;
+      display: inline-block;
+    }
+    .badge-on {
+      background: #c8e6c9;
+      color: #256029;
+    }
+    .badge-off {
+      background: #eeeeee;
+      color: #555;
+    }
+  </style>
+</head>
+<body>
+  <h1>OBS WebSocket 群組控制台（表格模式 + 自動重試 + 除錯 Log）</h1>
+
+  <!-- 群組連線設定 -->
+  <div class="card">
+    <div class="section-title">群組連線設定</div>
+    <div class="row">
+      <label for="host">IP / 範圍</label>
+      <input id="host" type="text" value="127.0.0.1" size="35" />
+      <label for="port">Port</label>
+      <input id="port" type="number" value="4455" style="width:80px" />
+      <label for="password">Password</label>
+      <input id="password" type="password" size="12" />
+      <button id="btnConnect">群組連線</button>
+      <button id="btnDisconnect" class="secondary" disabled>全部中斷</button>
+      <span id="groupStatus" class="small"></span>
+    </div>
+    <div class="small">
+      IP 輸入格式支援：<br/>
+      ・單一：<code>192.168.0.10</code><br/>
+      ・範圍：<code>192.168.0.10-20</code>（展開成 .10～.20）<br/>
+      ・混合：<code>127.0.0.1,192.168.0.10-12,192.168.0.50</code>
+    </div>
+  </div>
+
+  <!-- 批次控制區 -->
+  <div class="card" id="controls">
+    <div class="section-title">批次場景 / 串流 / 錄影控制</div>
+    <div class="row">
+      <button id="btnRefreshScenes" class="secondary">更新場景清單</button>
+      <label for="sceneSelect">場景</label>
+      <select id="sceneSelect"></select>
+      <button id="btnSwitchScene">批次切換場景</button>
+    </div>
+
+    <div class="row">
+      <button id="btnStartStream">全部開始串流</button>
+      <button id="btnStopStream" class="danger">全部停止串流</button>
+      <button id="btnStartRecord">全部開始錄影</button>
+      <button id="btnStopRecord" class="danger">全部停止錄影</button>
+      <button id="btnGetStatus" class="secondary">重新讀取各機狀態</button>
+    </div>
+  </div>
+
+  <!-- 連線狀態表 -->
+  <div class="card">
+    <div class="section-title">連線狀態一覽（表格）</div>
+    <div class="small" id="summaryLine"></div>
+    <div style="overflow-x:auto; margin-top:6px;">
+      <table>
+        <thead>
+          <tr>
+            <th>IP</th>
+            <th>連線狀態</th>
+            <th>認證</th>
+            <th>目前場景</th>
+            <th>串流</th>
+            <th>錄影</th>
+          </tr>
+        </thead>
+        <tbody id="connTableBody">
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Log -->
+  <div class="card">
+    <div class="section-title">訊息記錄</div>
+    <textarea id="log" readonly></textarea>
+  </div>
+
+  <script>
+    // === LocalStorage：設定儲存 / 載入 ===
+    function saveSettings() {
+      localStorage.setItem("obs_group_ip", document.getElementById("host").value);
+      localStorage.setItem("obs_group_port", document.getElementById("port").value);
+      localStorage.setItem("obs_group_pass", document.getElementById("password").value);
+    }
+
+    function loadSettings() {
+      const ip = localStorage.getItem("obs_group_ip");
+      const port = localStorage.getItem("obs_group_port");
+      const pass = localStorage.getItem("obs_group_pass");
+
+      if (ip) document.getElementById("host").value = ip;
+      if (port) document.getElementById("port").value = port;
+      if (pass) document.getElementById("password").value = pass;
+    }
+
+    // 先載入上次設定
+    loadSettings();
+
+    // === 全域狀態 ===
+    let connections = {};              // ip -> connection info
+    let requestIdCounter = 1;
+    const pendingRequests = new Map(); // key: "ip#id"
+    let currentPassword = "";
+    let masterSceneSourceIp = null;
+
+    // 自動重試設定（兩階段）
+    const fastRetryInterval = 2000;    // 快速重試：2 秒
+    const maxFastRetry = 5;            // 快速重試最多 5 次
+    const slowRetryInterval = 30000;   // 慢速重試：30 秒
+
+    // DOM 快取
+    const controlsEl = document.getElementById("controls");
+    const logEl = document.getElementById("log");
+    const groupStatusEl = document.getElementById("groupStatus");
+    const sceneSelectEl = document.getElementById("sceneSelect");
+    const summaryLineEl = document.getElementById("summaryLine");
+    const connTableBodyEl = document.getElementById("connTableBody");
+
+    function appendLog(msg) {
+      const now = new Date();
+      const time = now.toTimeString().substring(0, 8);
+      logEl.value += "[" + time + "] " + msg + "\n";
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    // === IP 解析（含詳細除錯 Log） ===
+    function parseIpRange(input) {
+      appendLog("=== 開始解析 IP ===");
+      appendLog('原始輸入: "' + input + '"');
+
+      const parts = input.split(",");
+      appendLog("以逗號分割 → 共 " + parts.length + " 個片段");
+
+      const result = [];
+
+      parts.forEach((rawPart, idx) => {
+        let part = rawPart.trim();
+        appendLog("片段 #" + (idx + 1) + ': "' + rawPart + '" → 去空白後: "' + part + '"');
+
+        if (!part) {
+          appendLog("片段 #" + (idx + 1) + " 為空，略過");
+          return;
+        }
+
+        if (part.includes("-")) {
+          appendLog("片段 #" + (idx + 1) + " 判定為區間格式 (含 '-')");
+
+          const [base, endStr] = part.split("-");
+          appendLog("  base = " + base + " | end = " + endStr);
+
+          const seg = base.split(".");
+          if (seg.length !== 4) {
+            appendLog("  ⚠ base IP 段數不是 4，無效：" + base);
+            return;
+          }
+
+          const start = parseInt(seg[3], 10);
+          const end = parseInt(endStr, 10);
+          appendLog("  區間展開: " + start + " → " + end);
+
+          if (isNaN(start) || isNaN(end)) {
+            appendLog("  ⚠ 區間結尾不是有效數字，略過該片段");
+            return;
+          }
+
+          const min = Math.min(start, end);
+          const max = Math.max(start, end);
+
+          for (let i = min; i <= max; i++) {
+            const ip = seg[0] + "." + seg[1] + "." + seg[2] + "." + i;
+            appendLog("    → 加入 IP: " + ip);
+            result.push(ip);
+          }
+
+          appendLog("片段 #" + (idx + 1) + " 區間完成，共加入 " + (max - min + 1) + " 個 IP");
+        } else {
+          appendLog("片段 #" + (idx + 1) + " 判定為單一 IP");
+          appendLog("    → 加入 IP: " + part);
+          result.push(part);
+        }
+      });
+
+      appendLog("=== IP 解析完成，共 " + result.length + " 個 IP ===");
+      appendLog("結果清單: " + JSON.stringify(result));
+      return result;
+    }
+
+    function updateControlsVisibility() {
+      const hasAny = Object.keys(connections).length > 0;
+      controlsEl.style.display = hasAny ? "block" : "none";
+      document.getElementById("btnDisconnect").disabled = !hasAny;
+
+      const total = Object.keys(connections).length;
+      const connected = Object.values(connections).filter(c => c.connectionStatus === "open").length;
+      const identified = Object.values(connections).filter(c => c.identified).length;
+
+      if (!hasAny) {
+        groupStatusEl.textContent = "尚未連線";
+      } else {
+        groupStatusEl.textContent =
+          "總數 " + total + " 台／已連線 " + connected + " 台／已認證 " + identified + " 台";
+      }
+    }
+
+    function connectionStatusToText(c) {
+      if (!c) return "-";
+      switch (c.connectionStatus) {
+        case "connecting": return "連線中";
+        case "open":       return "已連線";
+        case "closed":     return "已斷線";
+        case "error":      return "錯誤";
+        case "timeout":    return "逾時";
+        default:           return c.connectionStatus || "-";
+      }
+    }
+
+    function renderConnectionsTable() {
+      const ips = Object.keys(connections).sort();
+      let html = "";
+
+      ips.forEach(ip => {
+        const c = connections[ip];
+        const statusText = connectionStatusToText(c);
+
+        let statusClass = "status-disconnected";
+        if (c.connectionStatus === "connecting") statusClass = "status-connecting";
+        else if (c.connectionStatus === "open")   statusClass = "status-ok";
+        else if (c.connectionStatus === "error" ||
+                 c.connectionStatus === "timeout") statusClass = "status-error";
+
+        const authText = c.identified ? "已認證" : "未認證";
+        const streamBadge = c.streaming
+          ? '<span class="badge badge-on">ON</span>'
+          : '<span class="badge badge-off">OFF</span>';
+        const recordBadge = c.recording
+          ? '<span class="badge badge-on">ON</span>'
+          : '<span class="badge badge-off">OFF</span>';
+        const sceneText = c.currentScene || "";
+
+        html +=
+          "<tr>" +
+            "<td>" + ip + "</td>" +
+            '<td><span class="status-pill ' + statusClass + '">' + statusText + "</span></td>" +
+            "<td>" + authText + "</td>" +
+            "<td>" + sceneText + "</td>" +
+            "<td>" + streamBadge + "</td>" +
+            "<td>" + recordBadge + "</td>" +
+          "</tr>";
+      });
+
+      connTableBodyEl.innerHTML = html;
+
+      const total = ips.length;
+      const connected = ips.filter(ip => connections[ip].connectionStatus === "open").length;
+      const identified = ips.filter(ip => connections[ip].identified).length;
+      const streaming = ips.filter(ip => connections[ip].streaming).length;
+      const recording = ips.filter(ip => connections[ip].recording).length;
+
+      summaryLineEl.textContent =
+        "總數 " + total +
+        " 台｜已連線 " + connected +
+        " 台｜已認證 " + identified +
+        " 台｜串流 ON " + streaming +
+        " 台｜錄影 ON " + recording + " 台";
+
+      updateControlsVisibility();
+    }
+
+    // SHA-256 用於 OBS 認證
+    async function sha256Hash(input) {
+      const encoder = new TextEncoder();
+      const data = encoder.encode(input);
+      const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      let binary = "";
+      hashArray.forEach(b => { binary += String.fromCharCode(b); });
+      return btoa(binary);
+    }
+
+    async function handleHello(ip, message, password) {
+      const c = connections[ip];
+      if (!c || !c.socket || c.socket.readyState !== WebSocket.OPEN) return;
+
+      const identifyPayload = {
+        op: 1,
+        d: {
+          rpcVersion: 1,
+          eventSubscriptions: 0
+        }
+      };
+
+      if (message.d && message.d.authentication && password) {
+        const salt = message.d.authentication.salt;
+        const challenge = message.d.authentication.challenge;
+        const secret = await sha256Hash(password + salt);
+        const authResponseHash = await sha256Hash(secret + challenge);
+        identifyPayload.d.authentication = authResponseHash;
+        appendLog("[" + ip + "] 計算驗證雜湊並送出 Identify");
+      } else {
+        appendLog("[" + ip + "] 無需驗證或未輸入密碼，送出未帶 authentication 的 Identify");
+      }
+
+      c.socket.send(JSON.stringify(identifyPayload));
+      appendLog("[" + ip + "] ⬆ SEND Identify: " + JSON.stringify(identifyPayload));
+    }
+
+    function sendRequest(ip, requestType, requestData, callback) {
+      const c = connections[ip];
+      if (!c || !c.socket || c.socket.readyState !== WebSocket.OPEN) {
+        appendLog("[" + ip + "] 無法送出 Request，WebSocket 未連線");
+        return;
+      }
+      const requestId = ip + "#" + (requestIdCounter++);
+      const payload = {
+        op: 6,
+        d: {
+          requestType: requestType,
+          requestId: requestId,
+          requestData: requestData || {}
+        }
+      };
+      if (typeof callback === "function") {
+        pendingRequests.set(requestId, callback);
+      }
+      c.socket.send(JSON.stringify(payload));
+      appendLog("[" + ip + "] ⬆ SEND Request(" + requestType + "): " + JSON.stringify(payload));
+    }
+
+    function handleRequestResponse(ip, message) {
+      const d = message.d || {};
+      const requestId = d.requestId;
+      const requestStatus = d.requestStatus;
+      const responseData = d.responseData;
+
+      appendLog("[" + ip + "] ⬇ REQ-RESP (" + requestId + "): " + JSON.stringify(d));
+
+      if (requestId && pendingRequests.has(requestId)) {
+        const cb = pendingRequests.get(requestId);
+        pendingRequests.delete(requestId);
+        try {
+          cb(requestStatus, responseData, ip);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    }
+
+    function requestSceneList(ip) {
+      sendRequest(ip, "GetSceneList", {}, function (status, data, ipRet) {
+        if (!status || !status.result) {
+          appendLog("[" + ipRet + "] GetSceneList 失敗: " + JSON.stringify(status));
+          return;
+        }
+        const scenes = (data && data.scenes) || [];
+        connections[ipRet].scenes = scenes;
+
+        if (data.currentProgramSceneName) {
+          connections[ipRet].currentScene = data.currentProgramSceneName;
+        }
+
+        appendLog("[" + ipRet + "] 已更新場景清單，共 " + scenes.length + " 個");
+
+        if (!masterSceneSourceIp) {
+          masterSceneSourceIp = ipRet;
+          updateSceneDropdownFromMaster();
+        }
+        renderConnectionsTable();
+      });
+    }
+
+    function requestStreamStatus(ip) {
+      sendRequest(ip, "GetStreamStatus", {}, function (status, data, ipRet) {
+        if (!status || !status.result) {
+          appendLog("[" + ipRet + "] GetStreamStatus 失敗: " + JSON.stringify(status));
+          return;
+        }
+        connections[ipRet].streaming = !!data.outputActive;
+        connections[ipRet].recording = !!data.recording;
+        appendLog(
+          "[" + ipRet + "] 狀態更新 → 串流 " +
+          (connections[ipRet].streaming ? "ON" : "OFF") +
+          "，錄影 " +
+          (connections[ipRet].recording ? "ON" : "OFF")
+        );
+        renderConnectionsTable();
+      });
+    }
+
+    function updateSceneDropdownFromMaster() {
+      sceneSelectEl.innerHTML = "";
+      if (!masterSceneSourceIp || !connections[masterSceneSourceIp]) return;
+
+      const scenes = connections[masterSceneSourceIp].scenes || [];
+      scenes.forEach(scene => {
+        const opt = document.createElement("option");
+        opt.value = scene.sceneName;
+        opt.textContent = scene.sceneName;
+        sceneSelectEl.appendChild(opt);
+      });
+    }
+
+    function broadcastRequest(requestType, requestData, perHostCallback) {
+      const ips = Object.keys(connections);
+      if (ips.length === 0) {
+        appendLog("尚未有任何連線物件，無法廣播 Request");
+        return;
+      }
+      ips.forEach(ip => {
+        const c = connections[ip];
+        if (!c.identified) {
+          appendLog("[" + ip + "] 尚未 Identify，略過此主機");
+          return;
+        }
+        sendRequest(ip, requestType, requestData, function (status, data, ipRet) {
+          if (typeof perHostCallback === "function") {
+            perHostCallback(status, data, ipRet);
+          }
+        });
+      });
+    }
+
+    // === 自動重試排程 ===
+    function planReconnect(ip, port, password, reason) {
+      const c = connections[ip];
+      if (!c) return;
+      if (c.manualClose) {
+        appendLog("[" + ip + "] manualClose=true，不進行自動重試（reason=" + reason + "）");
+        return;
+      }
+
+      if (c.nextRetryScheduled) {
+        appendLog("[" + ip + "] 已有排程重試，略過重複排程（reason=" + reason + "）");
+        return;
+      }
+
+      if (c.retryCount == null) c.retryCount = 0;
+      c.retryCount++;
+
+      let delay;
+      let phase;
+      if (c.retryCount <= maxFastRetry) {
+        delay = fastRetryInterval;
+        phase = "快速";
+        c.slowMode = false;
+      } else {
+        delay = slowRetryInterval;
+        phase = "慢速";
+        c.slowMode = true;
+      }
+
+      appendLog(
+        "[" + ip + "] ⟳ " + reason +
+        " → 排程 " + phase +
+        " 重試，第 " + c.retryCount +
+        " 次，" + delay + " ms 後執行"
+      );
+
+      c.nextRetryScheduled = true;
+      if (c.retryTimer) clearTimeout(c.retryTimer);
+
+      c.retryTimer = setTimeout(() => {
+        c.nextRetryScheduled = false;
+        appendLog("[" + ip + "] ⟳ 開始執行重試連線");
+        openConnection(ip, port, password);
+      }, delay);
+    }
+
+    // === 單一 IP 連線（含 timeout / 自動重試） ===
+    function openConnection(ip, port, password) {
+      // 若已存在舊 socket，先關閉
+      if (connections[ip] && connections[ip].socket) {
+        try { connections[ip].socket.close(); } catch (e) {}
+      }
+
+      const url = "ws://" + ip + ":" + port;
+      appendLog("=== 準備連線到 " + url + " ===");
+
+      const socket = new WebSocket(url);
+
+      if (!connections[ip]) {
+        connections[ip] = {};
+      }
+
+      connections[ip].socket = socket;
+      connections[ip].connectionStatus = "connecting";
+      connections[ip].identified = false;
+      connections[ip].scenes = connections[ip].scenes || [];
+      connections[ip].currentScene = connections[ip].currentScene || "";
+      connections[ip].streaming = connections[ip].streaming || false;
+      connections[ip].recording = connections[ip].recording || false;
+      connections[ip].manualClose = false;
+      // retryCount / slowMode / retryTimer / nextRetryScheduled 保留既有值（重試時延續）
+      renderConnectionsTable();
+
+      const timeoutMs = 5000;
+      appendLog("[" + ip + "] 設定連線 timeout = " + timeoutMs + " ms");
+      let timeoutHandle = setTimeout(() => {
+        const c = connections[ip];
+        if (!c) return;
+        if (c.socket && c.socket.readyState !== WebSocket.OPEN) {
+          appendLog("[" + ip + "] ⏱ 連線逾時（未偵測到 OBS WebSocket）");
+          c.connectionStatus = "timeout";
+          try { c.socket.close(); } catch (e) {}
+          renderConnectionsTable();
+          planReconnect(ip, port, password, "timeout");
+        }
+      }, timeoutMs);
+
+      socket.onopen = function () {
+        clearTimeout(timeoutHandle);
+        appendLog("[" + ip + "] WebSocket 已開啟");
+        const c = connections[ip];
+        if (!c) return;
+        c.connectionStatus = "open";
+        c.retryCount = 0;
+        c.slowMode = false;
+        c.nextRetryScheduled = false;
+        if (c.retryTimer) {
+          clearTimeout(c.retryTimer);
+          c.retryTimer = null;
+        }
+        renderConnectionsTable();
+      };
+
+      socket.onerror = function () {
+        clearTimeout(timeoutHandle);
+        appendLog("[" + ip + "] ❌ WebSocket onerror (可能無伺服器或被拒絕連線)");
+        const c = connections[ip];
+        if (!c) return;
+        c.connectionStatus = "error";
+        renderConnectionsTable();
+        planReconnect(ip, port, password, "onerror");
+      };
+
+      socket.onclose = function (event) {
+        clearTimeout(timeoutHandle);
+        appendLog(
+          "[" + ip + "] WebSocket onclose，code=" +
+          event.code + " reason=" + (event.reason || "(空)")
+        );
+        const c = connections[ip];
+        if (!c) return;
+
+        if (c.connectionStatus !== "timeout" && c.connectionStatus !== "error") {
+          c.connectionStatus = "closed";
+        }
+        c.identified = false;
+        renderConnectionsTable();
+
+        planReconnect(ip, port, password, "onclose");
+      };
+
+      socket.onmessage = function (event) {
+        appendLog("[" + ip + "] ⬇ RAW: " + event.data);
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch (e) {
+          appendLog("[" + ip + "] 無法解析 JSON: " + e);
+          return;
+        }
+        switch (msg.op) {
+          case 0:
+            appendLog("[" + ip + "] 收到 Hello (op=0)");
+            handleHello(ip, msg, password);
+            break;
+          case 2:
+            appendLog("[" + ip + "] Identify 成功 (op=2)");
+            connections[ip].identified = true;
+            renderConnectionsTable();
+            requestSceneList(ip);
+            requestStreamStatus(ip);
+            break;
+          case 5:
+            appendLog("[" + ip + "] 收到 Event (op=5): " + JSON.stringify(msg.d));
+            break;
+          case 7:
+            handleRequestResponse(ip, msg);
+            break;
+          default:
+            appendLog("[" + ip + "] 收到未知 op=" + msg.op);
+            break;
+        }
+      };
+    }
+
+    // === 群組連線 / 中斷 ===
+    function connectGroup() {
+      const ipInput = document.getElementById("host").value || "";
+      const port = document.getElementById("port").value || "4455";
+      currentPassword = document.getElementById("password").value || "";
+
+      appendLog("=== 群組連線開始 ===");
+      const ipList = parseIpRange(ipInput);
+
+      if (ipList.length === 0) {
+        appendLog("⚠ 沒有有效 IP，請確認輸入格式");
+        return;
+      }
+
+      appendLog("批次連線目標：" + JSON.stringify(ipList));
+      masterSceneSourceIp = null;
+      document.getElementById("btnConnect").disabled = true;
+
+      ipList.forEach(ip => {
+        if (!connections[ip]) connections[ip] = {};
+        connections[ip].retryCount = connections[ip].retryCount || 0;
+        connections[ip].slowMode = connections[ip].slowMode || false;
+        connections[ip].manualClose = false;
+        openConnection(ip, port, currentPassword);
+      });
+
+      setTimeout(() => {
+        document.getElementById("btnConnect").disabled = false;
+      }, 1000);
+    }
+
+    function disconnectAll() {
+      appendLog("=== 手動中斷全部連線 ===");
+      Object.keys(connections).forEach(ip => {
+        const c = connections[ip];
+        if (!c) return;
+        c.manualClose = true; // 告知不要重試
+        if (c.retryTimer) {
+          clearTimeout(c.retryTimer);
+          c.retryTimer = null;
+        }
+        if (c.socket && (c.socket.readyState === WebSocket.OPEN ||
+                         c.socket.readyState === WebSocket.CONNECTING)) {
+          try { c.socket.close(); } catch (e) {}
+        }
+      });
+      connections = {};
+      masterSceneSourceIp = null;
+      renderConnectionsTable();
+    }
+
+    // === 按鈕事件綁定 ===
+    document.getElementById("btnConnect").addEventListener("click", function () {
+      saveSettings();
+      connectGroup();
+    });
+    document.getElementById("btnDisconnect").addEventListener("click", disconnectAll);
+
+    document.getElementById("btnRefreshScenes").addEventListener("click", function () {
+      appendLog("=== 批次更新場景清單 ===");
+      masterSceneSourceIp = null;
+      const ips = Object.keys(connections);
+      ips.forEach(ip => {
+        if (connections[ip].identified) {
+          requestSceneList(ip);
+        }
+      });
+    });
+
+    document.getElementById("btnSwitchScene").addEventListener("click", function () {
+      const sceneName = sceneSelectEl.value;
+      if (!sceneName) {
+        appendLog("⚠ 尚未選擇場景，無法批次切換");
+        return;
+      }
+      appendLog("=== 批次切換場景：" + sceneName + " ===");
+      broadcastRequest("SetCurrentProgramScene", { sceneName: sceneName }, function (status, data, ipRet) {
+        if (status && status.result) {
+          appendLog("[" + ipRet + "] 切換場景成功 → " + sceneName);
+          connections[ipRet].currentScene = sceneName;
+        } else {
+          appendLog("[" + ipRet + "] 切換場景失敗: " + JSON.stringify(status));
+        }
+        renderConnectionsTable();
+      });
+    });
+
+    document.getElementById("btnStartStream").addEventListener("click", function () {
+      appendLog("=== 批次開始串流 ===");
+      broadcastRequest("StartStream", {}, function (status, data, ipRet) {
+        if (status && status.result) {
+          appendLog("[" + ipRet + "] 開始串流成功");
+          connections[ipRet].streaming = true;
+        } else {
+          appendLog("[" + ipRet + "] 開始串流失敗: " + JSON.stringify(status));
+        }
+        renderConnectionsTable();
+      });
+    });
+
+    document.getElementById("btnStopStream").addEventListener("click", function () {
+      appendLog("=== 批次停止串流 ===");
+      broadcastRequest("StopStream", {}, function (status, data, ipRet) {
+        if (status && status.result) {
+          appendLog("[" + ipRet + "] 停止串流成功");
+          connections[ipRet].streaming = false;
+        } else {
+          appendLog("[" + ipRet + "] 停止串流失敗: " + JSON.stringify(status));
+        }
+        renderConnectionsTable();
+      });
+    });
+
+    document.getElementById("btnStartRecord").addEventListener("click", function () {
+      appendLog("=== 批次開始錄影 ===");
+      broadcastRequest("StartRecord", {}, function (status, data, ipRet) {
+        if (status && status.result) {
+          appendLog("[" + ipRet + "] 開始錄影成功");
+          connections[ipRet].recording = true;
+        } else {
+          appendLog("[" + ipRet + "] 開始錄影失敗: " + JSON.stringify(status));
+        }
+        renderConnectionsTable();
+      });
+    });
+
+    document.getElementById("btnStopRecord").addEventListener("click", function () {
+      appendLog("=== 批次停止錄影 ===");
+      broadcastRequest("StopRecord", {}, function (status, data, ipRet) {
+        if (status && status.result) {
+          appendLog("[" + ipRet + "] 停止錄影成功");
+          connections[ipRet].recording = false;
+        } else {
+          appendLog("[" + ipRet + "] 停止錄影失敗: " + JSON.stringify(status));
+        }
+        renderConnectionsTable();
+      });
+    });
+
+    document.getElementById("btnGetStatus").addEventListener("click", function () {
+      appendLog("=== 批次重新讀取各機串流 / 錄影狀態 ===");
+      const ips = Object.keys(connections);
+      ips.forEach(ip => {
+        if (connections[ip].identified) {
+          requestStreamStatus(ip);
+        }
+      });
+    });
+
+    // 初始化表格
+    renderConnectionsTable();
+  </script>
+</body>
+</html>
